@@ -12,11 +12,11 @@
   <link rel="stylesheet" href="admin.css">
 </head>
 <body>
-  <!-- Sign in: the panel opens only with a valid token -->
+  <!-- Sign in: the panel opens only with its password -->
   <main class="login" id="login" hidden>
-    <form id="login-form" autocomplete="off">
+    <form id="login-form">
       <div class="brand">rocket effect <span>admin</span></div>
-      <label>Access token<input type="password" id="tok" placeholder="github_pat_…" autofocus></label>
+      <label>Password<input type="password" id="tok" autocomplete="current-password" autofocus></label>
       <label class="check"><input type="checkbox" id="remember" checked> Keep me signed in on this device</label>
       <button type="submit" class="primary">Sign in</button>
       <p class="login-msg" id="login-msg" role="alert"></p>

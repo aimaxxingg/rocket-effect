@@ -1,6 +1,7 @@
 // Admin panel for content.json. Edits happen in the browser; "publish" commits
 // content.json plus any new images to the GitHub repo in one commit (GitHub Pages
-// then rebuilds the site). Without a token everything works except publishing.
+// then rebuilds the site). Signing in takes the panel's password: a Cloudflare Worker (API) checks it
+// and holds the GitHub token. A GitHub token typed instead still works, straight to GitHub.
 
 import { buildWordSVG, loadFont } from '../assets/blobfont.js';
 import { animateLetters, ANIM_DEFAULT, EASINGS } from '../assets/hero-anim.js';
@@ -24,6 +25,8 @@ let baseJSON = '';      // what is published (as last loaded)
 let remoteSha = null;   // blob sha of content.json when loaded
 let pending = {};       // new images: path -> { b64, dataUrl }
 let library = [];       // image paths in assets/work
+const API = 'https://rocket-effect-admin.omid-ytube.workers.dev';
+const isToken = (t) => /^(github_pat_|gh[pousr]_)/.test(t);   // otherwise it's a session from the Worker
 const conn = { token: '', repo: 'aimaxxingg/rocket-effect', branch: 'main' };
 
 // --- small helpers -----------------------------------------------------------
@@ -63,23 +66,22 @@ function normalize(c) {
 }
 
 // --- GitHub API ----------------------------------------------------------------
+const offline = (e) => /failed to fetch|load failed|networkerror/i.test(e.message);   // each browser words it its own way
 async function gh(path, { method = 'GET', body } = {}) {
-  const res = await fetch(`https://api.github.com/repos/${conn.repo}${path ? "/" + path : ""}`, {
+  const direct = isToken(conn.token), base = direct ? `https://api.github.com/repos/${conn.repo}` : `${API}/gh`;
+  const res = await fetch(base + (path ? '/' + path : ''), {
     method,
     headers: {
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
+      ...(direct ? { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } : {}),
       ...(conn.token ? { Authorization: `Bearer ${conn.token}` } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store',
   }).catch((e) => {
-    throw new Error(e.message === 'Failed to fetch'
-      ? 'Can’t reach api.github.com (check the connection; a VPN may be needed)'
-      : e.message);
+    throw new Error(offline(e) ? `Can’t reach ${new URL(base).host} (check the connection; a VPN may be needed)` : e.message);
   });
-  if (res.status === 401 && conn.token) signOut('Your token has expired. Enter a new one.');
+  if (res.status === 401 && conn.token) signOut(direct ? 'Your token has expired. Enter a new one.' : 'You’ve been signed out. Enter the password again.');
   if (!res.ok) {
     let msg = res.status + '';
     try { msg += ' ' + (await res.json()).message; } catch {}
@@ -898,14 +900,21 @@ $('#btn-preview').addEventListener('click', () => {
 });
 
 // Sign in -------------------------------------------------------------------------
-// The panel opens only after a token with write access to the repo is entered.
+// The panel opens with its password (or a GitHub token with write access to the repo).
 // GitHub tokens are only letters, digits and _; copying through chat or notes apps
 // can add invisible characters (or Persian digits) that break the request.
 const PERSIAN_DIGITS = '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩';
 const cleanToken = (t) => t.replace(/[۰-۹٠-٩]/g, (d) => PERSIAN_DIGITS.indexOf(d) % 10).replace(/[^A-Za-z0-9_]/g, '');
 
+// the password is only sent to the Worker; what's kept on the device is the session it gives back
+async function getSession(password) {
+  const res = await fetch(`${API}/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) })
+    .catch((e) => { throw new Error(offline(e) ? 'can’t reach the sign-in service (check the connection; a VPN may be needed)' : e.message); });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.message || res.status), { shown: true });
+  return data.session;
+}
 async function signIn(token, remember) {
-  if (!/^(github_pat_|gh[pousr]_)\w{20,}$/.test(token)) throw new Error('That doesn’t look like a GitHub token. Copy it again from GitHub and paste it here.');
   conn.token = token;
   const repo = await gh('');
   if (!repo.permissions?.push) throw new Error('This token can’t write to the site.');
@@ -925,17 +934,19 @@ function signOut(msg) {
 }
 $('#login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const token = cleanToken($('#tok').value);
-  if (!token) return;
+  const typed = $('#tok').value;
+  if (!typed) return;
   const btn = $('#login-form button');
   btn.disabled = true;
   $('#login-msg').textContent = '';
   try {
+    const token = isToken(cleanToken(typed)) ? cleanToken(typed) : await getSession(typed);
     await signIn(token, $('#remember').checked);
     await openApp();
   } catch (err) {
     conn.token = '';
-    $('#login-msg').textContent = err.status === 401 ? 'GitHub rejected this token (wrong, expired or deleted).'
+    $('#login-msg').textContent = err.shown ? err.message
+      : err.status === 401 ? 'GitHub rejected this token (wrong, expired or deleted).'
       : err.status === 403 || err.status === 404 ? 'This token has no access to the rocket-effect repository.'
       : 'Couldn’t sign in: ' + err.message;
   } finally {
@@ -999,9 +1010,9 @@ async function openApp() {
   if (!saved) return signOut();
   $('#login-msg').textContent = 'Signing in…';
   try {
-    await signIn(cleanToken(saved), true);
+    await signIn(saved, true);
     await openApp();
   } catch (e) {
-    signOut(e.status === 401 ? 'Your token has expired. Enter a new one.' : 'Couldn’t sign in: ' + e.message);
+    signOut(e.status === 401 ? 'You’ve been signed out. Sign in again.' : 'Couldn’t sign in: ' + e.message);
   }
 })();
